@@ -1,194 +1,77 @@
 # graphql-audit
 
-> License: MIT · 45 tests passing (verified locally; CI workflow pending GitHub App workflows permission).
-
-A lightweight, **stdlib-only** Python CLI that audits a GraphQL endpoint for
-common security misconfigurations: introspection left enabled, missing query
-depth/complexity limits, operation batching, field-suggestion leakage,
-unauthenticated access to protected-looking fields, and verbose error
-responses.
-
-Test, verify, report: every finding comes with a severity, the evidence that
-triggered it, and a concrete fix. No runtime dependencies — HTTP is plain
-`urllib`.
+Rust implementation of [graphql-audit](https://github.com/MrVempiree/graphql-audit):
+a zero-dependency CLI that audits a GraphQL endpoint for common security
+misconfigurations, with severity, evidence and a concrete fix per finding.
+Single binary, no runtime dependencies.
 
 > **Authorised use only.** Only scan endpoints you own or are explicitly
-> authorised to test (your own staging environment, or a target in scope of a
-> bug-bounty program). See [SECURITY.md](SECURITY.md).
+> authorised to test. See [SECURITY.md](SECURITY.md).
 
-## Features
+## Checks
 
-- Full `__schema` introspection probe
-- Query-depth probe (deeply nested `__type`/`fields`/`type`) and
-  alias-overloading probe as complexity-limit hints
-- Operation-batching check (array of operations in one HTTP request)
-- Field-suggestion leakage check ("Did you mean …?" errors that enumerate
-  the schema even with introspection off)
-- Unauthenticated-access check for protected-looking fields (`me`, `viewer`,
-  `currentUser`, `admin`, `users`) — auth headers are deliberately stripped
-  for this probe, and returned values are never reproduced in the report
-- Verbose-error check (stack traces, server file paths, database error
-  detail in error responses)
-- Terminal report with severity + evidence + fix per finding, `--json`
-  output mode, and a `--fail-on` exit-code gate for CI
-- Zero runtime dependencies; Python 3.10+
-
-## Setup
-
-```bash
-git clone <this-repo>
-cd graphql-audit
-python3 -m graphql_audit --help     # run straight from the source tree
-# or install the console script:
-pip install .
-graphql-audit --help
-```
+| Check | Severity | What it probes |
+|---|---|---|
+| `unauthenticated-protected-field` | High | `me`/`viewer`/`currentUser`/`admin`/`users` returning data with auth headers stripped (values never reproduced) |
+| `introspection-enabled` | Medium | Full `__schema` introspection succeeding |
+| `query-depth-unlimited` | Medium | Deeply nested query executed with no depth/complexity error |
+| `batching-enabled` | Medium | Array of operations executed in one HTTP request |
+| `verbose-errors` | Medium | Stack traces / file paths / DB detail in error responses |
+| `alias-overloading` | Low | Many aliases of `__typename` executed in one query |
+| `field-suggestion-leakage` | Low | Near-miss fields returning "Did you mean …?" suggestions |
 
 ## Usage
 
 ```bash
-# Basic scan (exit 1 if any HIGH+ finding — the default --fail-on)
-graphql-audit https://staging.example.com/graphql
-
-# Authenticated scan (the unauthenticated check still strips these headers)
-graphql-audit https://staging.example.com/graphql \
-  --header "Authorization: Bearer <token>"
-
-# JSON output for tooling, saved to a file as well
-graphql-audit https://staging.example.com/graphql --json --output report.json
-
-# CI gate: fail on medium or above
-graphql-audit https://staging.example.com/graphql --fail-on medium
-
-# Tune the probes
-graphql-audit https://staging.example.com/graphql \
-  --depth 15 --aliases 100 --batch-size 10 --timeout 5
+cargo build --release
+./target/release/graphql-audit http://127.0.0.1:8080/graphql
+./target/release/graphql-audit http://staging.example.com/graphql \
+  --header "Authorization: Bearer <token>" --json
+./target/release/graphql-audit http://staging.example.com/graphql \
+  --depth 15 --aliases 100 --batch-size 10 --fail-on medium
 ```
 
-Exit codes: `0` = threshold not met, `1` = `--fail-on` threshold met,
-`2` = usage error or endpoint unreachable.
-
-## Checks
-
-| Check ID | Severity | What it probes |
-|---|---|---|
-| `unauthenticated-protected-field` | High | `me`/`viewer`/`currentUser`/`admin`/`users` returning data with no auth headers sent |
-| `introspection-enabled` | Medium | Full `__schema` introspection query succeeding |
-| `query-depth-unlimited` | Medium | A query nested `--depth` levels (default 12) being executed with no depth/complexity error |
-| `batching-enabled` | Medium | An array of `--batch-size` operations (default 5) executed in one HTTP request |
-| `verbose-errors` | Medium | Stack traces / file paths / DB error detail in an error response |
-| `alias-overloading` | Low | `--aliases` aliases (default 50) of `__typename` executed in one query |
-| `field-suggestion-leakage` | Low | Near-miss field names returning "Did you mean …?" suggestions |
+Exit codes: `0` below `--fail-on` threshold (default high), `1` threshold
+met, `2` usage error or endpoint unreachable.
 
 ## Demo
 
-*Illustrative example only — a shortened transcript against a deliberately
+*Illustrative example only — shortened output against a deliberately
 vulnerable local test fixture, not a scan of any real service:*
 
 ```text
 $ graphql-audit http://127.0.0.1:8080/graphql
-graphql-audit report
-Target: http://127.0.0.1:8080/graphql
+graphql-audit — target: http://127.0.0.1:8080/graphql
+Requests: 16
+Findings: 7
 
-[HIGH] Protected-looking fields accessible without authentication
-  Check:    unauthenticated-protected-field
-  Evidence: Sent with no Authorization/Cookie/API-key headers, the
-            following field(s) returned data: me (...); viewer (...); ...
-  Fix:      Require authentication (and per-object authorisation) in the
-            resolvers for account/admin fields; ...
-
-[MEDIUM] GraphQL introspection is enabled
-  Check:    introspection-enabled
-  Evidence: Full __schema introspection query succeeded (HTTP 200);
-            4 types disclosed, e.g. Query, Mutation, User, String.
-  Fix:      Disable introspection in production (or restrict it to
-            authenticated admin users). ...
-
-... (batching, depth, verbose-error, alias and suggestion findings omitted)
-
-Summary: 7 finding(s) — critical 0, high 1, medium 4, low 2, info 0
-$ echo $?
-1
+[High] unauthenticated-protected-field
+  Evidence: field(s) ["me", "viewer"] returned data with no auth headers
+  Fix: Require authentication and per-object authorisation in resolvers.
+...
 ```
-
-## Tests
-
-The test suite uses a local fixture GraphQL server (`tests/fixture_server.py`,
-built on `http.server`) with configurable vulnerable vs hardened modes.
-No test makes a live third-party call.
-
-```bash
-python3 -m unittest discover -s tests -t . -v
-```
-
-45 tests, all offline (localhost fixture server plus
-unit tests for malformed responses and partial probe results).
-
-## Examples
-
-[examples/](examples/README.md) includes an offline demo that scans
-the bundled vulnerable vs hardened localhost fixture servers
-(`python3 examples/run_local_demo.py`) — no live target needed to see
-the report format — plus commands for scanning your own endpoint.
-
-## FAQ / troubleshooting
-
-- **Exit 2 / endpoint unreachable** — the preflight `__typename` query
-  could not reach the endpoint. Check the URL is the GraphQL endpoint
-  itself (not the site root), that it accepts POSTed JSON, and raise
-  `--timeout` for slow staging environments.
-- **No findings, but introspection is on** — some servers require a
-  header or a specific path for introspection, or sit behind a WAF
-  that blocks `__schema`. Try `--header` with your test credentials;
-  the unauthenticated check still strips auth headers itself.
-- **Depth/alias probes find nothing** — a limit set higher than the
-  probe size is invisible to this tool. Raise `--depth` / `--aliases`
-  / `--batch-size` to probe further, and remember an accepted probe
-  is a hint, not proof of denial of service.
-- **A protected field is flagged but is public by design** — the
-  check covers a fixed field list and flags data returned without
-  auth for manual review; verify what the field actually exposes
-  before treating it as a vulnerability.
-- **TLS errors against staging** — `--insecure` skips certificate
-  verification for that run; prefer fixing the staging certificate.
-
-## How it compares
-
-GraphQL IDEs and schema explorers show what an endpoint exposes to
-*you*; they do not systematically probe depth, aliasing, batching, or
-unauthenticated access. Full API security platforms cover far more
-surface (auth flows, BOLA/IDOR, fuzzing) with correspondingly more
-setup. graphql-audit is the small middle: seven focused probes,
-stdlib-only, CI-gateable, with findings labelled as leads to verify.
 
 ## Limitations
 
-Honest limits — treat findings as leads to verify, not proof:
+- **HTTPS needs `curl` on PATH.** The zero-dependency binary has no TLS
+  stack of its own: `http://` targets use the built-in client, while
+  `https://` targets are fetched through the system `curl` subprocess
+  (headers/body are passed to curl on stdin, never via argv, so
+  credentials stay out of the process list). Without curl, https targets
+  fail with a clear error instead of a fake scan.
+- Depth/alias checks are hints, not proof of denial of service; a limit
+  above the probe size will be missed.
+- Unauthenticated check covers a fixed field list; confirm manually
+  before reporting. No mutation/auth-flow/subscription testing.
 
-- **Depth/alias checks are hints.** An accepted deep or aliased query shows
-  no limit was hit at that size; it does not prove a denial of service is
-  possible, and a limit set higher than the probe size will be missed.
-  Conversely, if introspection is disabled the depth probe cannot run, so a
-  missing depth limit can go unreported.
-- **Unauthenticated check covers a fixed field list** (`me`, `viewer`,
-  `currentUser`, `admin`, `users`) selected as objects (`{ field { __typename } }`).
-  Fields with other names, scalar/list shapes, or required arguments are not
-  covered, and a field returning public data by design will be flagged for
-  manual review. It does not test per-object authorisation (BOLA/IDOR).
-- **Suggestion check** tries a few near-miss names; a schema whose fields
-  don't resemble them may leak suggestions this tool never triggers.
-- **No mutation testing, no auth-flow testing, no persisted-query or
-  WebSocket/subscription checks.** GET-based GraphQL endpoints and
-  non-JSON transports are not supported; the endpoint is assumed to accept
-  POSTed JSON.
-- Severity ratings are defaults for triage — real impact depends on what
-  data the endpoint exposes.
+## Tests
 
-## Authorised use
+```bash
+cargo test
+```
 
-This tool sends probing queries, including unauthenticated requests and
-batched operations. Run it only against systems you own or have explicit
-permission to test. The author is not responsible for misuse.
+Offline integration tests run a local fixture GraphQL server
+(vulnerable and hardened modes) on localhost. No live third-party calls.
 
 ## License
 

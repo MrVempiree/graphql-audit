@@ -1,0 +1,8 @@
+[package]
+name = "graphql-audit"
+version = "0.1.0"
+edition = "2021"
+description = "GraphQL security misconfiguration auditor in Rust, zero dependencies"
+license = "MIT"
+
+[dependencies]
